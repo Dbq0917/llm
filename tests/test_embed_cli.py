@@ -144,6 +144,7 @@ def test_embed_store(db_factory, user_path, metadata, metadata_error):
                 b"\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00"
                 b"\x00\x00\x00\x00\x00\x00\x00"
             ),
+            "model": "embed-demo",
             "content": None,
             "content_blob": None,
             "content_type": None,
@@ -191,6 +192,7 @@ def test_embed_store_binary(db_factory, user_path):
                 b"\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00"
             ),
             "content": None,
+            "model": "embed-demo",
             "content_blob": b"\x00\x01\x02",
             "content_type": None,
             "content_hash": b'\xb9_g\xf6\x1e\xbb\x03a\x96"\xd7\x98\xf4_\xc2\xd3',
@@ -619,6 +621,7 @@ def test_embed_multi_files_binary_store(db_factory, tmpdir):
             b"\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00"
         ),
         "content": None,
+        "model": "embed-demo",
         "content_blob": b"\x00\x01\x02",
         "content_type": None,
         "content_hash": b'\xb9_g\xf6\x1e\xbb\x03a\x96"\xd7\x98\xf4_\xc2\xd3',

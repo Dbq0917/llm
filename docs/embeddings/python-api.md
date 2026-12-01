@@ -97,6 +97,17 @@ collection.embed("hound", "my happy hound", metadata={"name": "Hound"}, store=Tr
 ```
 This additional metadata will be stored as JSON in the `metadata` column of the embeddings database table.
 
+(embeddings-python-switch-model)=
+### Switching to a different model
+
+Each stored embedding records the model ID that produced it, in the `model` column of the embeddings table. To move a collection to a new embedding model, call `set_model()`:
+
+```python
+collection.set_model("new-embedding-model")
+```
+
+The collection's model is updated immediately but existing rows are left in place. The next bulk import recomputes every row whose recorded model differs from the new one, while rows already embedded with that model are skipped - so an interrupted import can safely be re-run without recomputing the whole collection. Re-importing unchanged content under the same model still makes no model calls.
+
 (embeddings-python-bulk)=
 ### Storing embeddings in bulk
 

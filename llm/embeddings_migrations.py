@@ -103,3 +103,33 @@ def m006_add_content_type(db):
             "content_type",
         )
     )
+
+
+@embeddings_migrations()
+def m007_store_embedding_model(db):
+    db["embeddings"].add_column("model", str)
+    db["embeddings"].transform(
+        column_order=(
+            "collection_id",
+            "id",
+            "embedding",
+            "model",
+            "content",
+            "content_blob",
+            "content_type",
+            "content_hash",
+            "metadata",
+            "updated",
+        )
+    )
+
+    # Existing rows were embedded with whatever model their collection
+    # still records, so backfill that provenance before any model switch.
+    db.execute("""
+        update embeddings
+        set model = (
+            select model from collections
+            where collections.id = embeddings.collection_id
+        )
+        where model is null
+        """)

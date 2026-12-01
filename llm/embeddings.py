@@ -77,13 +77,13 @@ class Collection:
                     # Resolve alias
                     model = llm.get_embedding_model(model_id)
                     self._model = model
-                model_id = cast(EmbeddingModel, model).model_id
+                self.model_id = cast(EmbeddingModel, model).model_id
                 self.id = (
                     cast(Table, self.db["collections"])
                     .insert(
                         {
                             "name": self.name,
-                            "model": model_id,
+                            "model": self.model_id,
                         }
                     )
                     .last_pk
@@ -99,6 +99,26 @@ class Collection:
             self._model = llm.get_embedding_model(self.model_id)
 
         return cast(EmbeddingModel, self._model)
+
+    def set_model(self, model_id: str) -> None:
+        """
+        Switch this collection to a different embedding model.
+
+        Existing rows keep their recorded model provenance, so the next
+        import recomputes every embedding that was produced by the previous
+        model. Rows already embedded with the new model are left untouched.
+
+        Args:
+            model_id (str): ID of the embedding model to switch to
+        """
+        import llm
+
+        model = llm.get_embedding_model(model_id)
+        if model.model_id == self.model_id:
+            return
+        cast(Table, self.db["collections"]).update(self.id, {"model": model.model_id})
+        self.model_id = model.model_id
+        self._model = model
 
     def count(self) -> int:
         """
@@ -164,9 +184,10 @@ class Collection:
 
         value = self._materialize(value)
         content_hash = self.content_hash(value)
+        model_id = self.model_id
         if self.db["embeddings"].count_where(
-            "content_hash = ? and collection_id = ? and id = ?",
-            [content_hash, self.id, id],
+            "content_hash = ? and collection_id = ? and id = ? and model = ?",
+            [content_hash, self.id, id, model_id],
         ):
             return
         embedding = self.model().embed(value, key=key)
@@ -175,6 +196,7 @@ class Collection:
                 "collection_id": self.id,
                 "id": id,
                 "embedding": encode(embedding),
+                "model": model_id,
                 "content": value if (store and isinstance(value, str)) else None,
                 "content_blob": (
                     value.content_bytes()
@@ -237,6 +259,7 @@ class Collection:
         batch_size = min(batch_size, (self.model().batch_size or batch_size))
         iterator = iter(entries)
         collection_id = self.id
+        model_id = self.model_id
         while True:
             batch = [
                 (id, self._materialize(value), metadata)
@@ -246,15 +269,15 @@ class Collection:
                 break
             # Calculate hashes first
             items_and_hashes = [(item, self.content_hash(item[1])) for item in batch]
-            # Skip only IDs whose own content is unchanged.
+            # Skip only IDs whose own content and model provenance are unchanged.
             existing_items = {
                 (row["id"], row["content_hash"])
                 for row in self.db.query(
                     """
                     select id, content_hash from embeddings
-                    where collection_id = ? and content_hash in ({})
+                    where collection_id = ? and model = ? and content_hash in ({})
                     """.format(",".join("?" for _ in items_and_hashes)),
-                    [collection_id]
+                    [collection_id, model_id]
                     + [item_and_hash[1] for item_and_hash in items_and_hashes],
                 )
             }
@@ -278,6 +301,7 @@ class Collection:
                             "collection_id": collection_id,
                             "id": id,
                             "embedding": llm.encode(embedding),
+                            "model": model_id,
                             "content": (
                                 value if (store and isinstance(value, str)) else None
                             ),

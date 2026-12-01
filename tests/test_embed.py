@@ -212,6 +212,100 @@ def test_reopened_collection_uses_persisted_model(db_factory, tmp_path, embed_de
     assert configured.model() is configured_model
 
 
+class CallCountedEmbeddingModel(llm.EmbeddingModel):
+    model_id = "call-counted-demo"
+
+    def __init__(self):
+        self.calls = 0
+
+    def embed_batch(self, items, *, key=None):
+        for item in items:
+            self.calls += 1
+            yield [1.0, 2.0, 3.0]
+
+
+def test_switching_model_recomputes_old_embeddings(db_factory):
+    db = db_factory(memory=True)
+    old_model = llm.get_embedding_model("embed-demo")
+    new_model = CallCountedEmbeddingModel()
+
+    class CallCountedPlugin:
+        __name__ = "CallCountedPlugin"
+
+        @llm.hookimpl
+        def register_embedding_models(self, register):
+            register(new_model)
+
+    llm.plugins.pm.register(CallCountedPlugin(), name="undo-call-counted-plugin")
+    try:
+        collection = llm.Collection("products", db, model=old_model)
+        collection.embed_multi_with_metadata(
+            [
+                ("1", "hello world", {"k": "one"}),
+                ("2", "goodbye world", {"k": "two"}),
+            ],
+            store=True,
+        )
+
+        # Every row records which model produced its embedding
+        assert {row["id"]: row["model"] for row in db["embeddings"].rows} == {
+            "1": "embed-demo",
+            "2": "embed-demo",
+        }
+
+        # Re-import under the new model: both old rows are recomputed once
+        collection.set_model(new_model.model_id)
+        assert collection.model_id == new_model.model_id
+        collection.embed_multi_with_metadata(
+            [
+                ("1", "hello world", {"k": "one"}),
+                ("2", "goodbye world", {"k": "two"}),
+            ],
+            store=True,
+        )
+        dimensions = {
+            row["id"]: len(llm.decode(row["embedding"]))
+            for row in db["embeddings"].rows
+        }
+        assert dimensions == {"1": 3, "2": 3}
+        assert new_model.calls == 2
+        # Bodies and metadata are carried through unchanged
+        rows = {row["id"]: row for row in db["embeddings"].rows}
+        assert rows["1"]["content"] == "hello world"
+        assert rows["2"]["content"] == "goodbye world"
+        assert json.loads(rows["1"]["metadata"]) == {"k": "one"}
+        assert json.loads(rows["2"]["metadata"]) == {"k": "two"}
+
+        # Same model, same content: a repeated import makes no extra calls
+        collection.embed_multi_with_metadata(
+            [("1", "hello world", {"k": "one"})], store=True
+        )
+        assert new_model.calls == 2
+
+        # An interrupted rerun resumes without recomputing finished rows
+        collection.set_model("embed-demo")
+        collection.embed_multi_with_metadata(
+            [("1", "hello world", {"k": "one"})], store=True
+        )
+        resumed_calls_before = new_model.calls
+        collection.set_model(new_model.model_id)
+        collection.embed_multi_with_metadata(
+            [
+                ("1", "hello world", {"k": "one"}),
+                ("2", "goodbye world", {"k": "two"}),
+            ],
+            store=True,
+        )
+        assert new_model.calls == resumed_calls_before + 1
+        dimensions = {
+            row["id"]: len(llm.decode(row["embedding"]))
+            for row in db["embeddings"].rows
+        }
+        assert dimensions == {"1": 3, "2": 3}
+    finally:
+        llm.plugins.pm.unregister(name="undo-call-counted-plugin")
+
+
 def test_collection(collection):
     assert collection.id == 1
     assert collection.count() == 2
@@ -222,6 +316,7 @@ def test_collection(collection):
             "collection_id": 1,
             "id": "1",
             "embedding": llm.encode([5, 5, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0]),
+            "model": "embed-demo",
             "content": None,
             "content_blob": None,
             "content_type": None,
@@ -233,6 +328,7 @@ def test_collection(collection):
             "collection_id": 1,
             "id": "2",
             "embedding": llm.encode([7, 5, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0]),
+            "model": "embed-demo",
             "content": None,
             "content_blob": None,
             "content_type": None,
