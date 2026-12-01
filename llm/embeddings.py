@@ -141,6 +141,43 @@ class Collection:
             _id=value._id,
         )
 
+    @staticmethod
+    def _content_fields(
+        value: str | bytes | Attachment, store: bool
+    ) -> dict[str, Any]:
+        "Content, content_blob and content_type columns for a value."
+        return {
+            "content": value if (store and isinstance(value, str)) else None,
+            "content_blob": (
+                value.content_bytes()
+                if (store and isinstance(value, Attachment))
+                else value if (store and isinstance(value, bytes)) else None
+            ),
+            "content_type": (
+                value.resolve_type() if isinstance(value, Attachment) else None
+            ),
+        }
+
+    def _backfill_content(self, id: str, value: str | bytes | Attachment) -> None:
+        "Store the original content for an existing embedding, reusing its vector."
+        fields = self._content_fields(value, store=True)
+        self.db.execute(
+            """
+            update embeddings
+            set content = ?, content_blob = ?, content_type = ?,
+                stored = 1, updated = ?
+            where collection_id = ? and id = ?
+            """,
+            [
+                fields["content"],
+                fields["content_blob"],
+                fields["content_type"],
+                int(time.time()),
+                self.id,
+                id,
+            ],
+        )
+
     def embed(
         self,
         id: str,
@@ -164,10 +201,21 @@ class Collection:
 
         value = self._materialize(value)
         content_hash = self.content_hash(value)
-        if self.db["embeddings"].count_where(
-            "content_hash = ? and collection_id = ? and id = ?",
-            [content_hash, self.id, id],
-        ):
+        existing = next(
+            self.db.query(
+                """
+                select content_hash, stored from embeddings
+                where collection_id = ? and id = ?
+                """,
+                [self.id, id],
+            ),
+            None,
+        )
+        if existing is not None and existing["content_hash"] == content_hash:
+            # Content is unchanged - reuse the existing vector, but backfill
+            # the original content if it was not stored the first time
+            if store and not existing["stored"]:
+                self._backfill_content(id, value)
             return
         embedding = self.model().embed(value, key=key)
         cast(Table, self.db["embeddings"]).insert(
@@ -175,15 +223,8 @@ class Collection:
                 "collection_id": self.id,
                 "id": id,
                 "embedding": encode(embedding),
-                "content": value if (store and isinstance(value, str)) else None,
-                "content_blob": (
-                    value.content_bytes()
-                    if (store and isinstance(value, Attachment))
-                    else value if (store and isinstance(value, bytes)) else None
-                ),
-                "content_type": (
-                    value.resolve_type() if isinstance(value, Attachment) else None
-                ),
+                **self._content_fields(value, store),
+                "stored": 1 if store else 0,
                 "content_hash": content_hash,
                 "metadata": json.dumps(metadata) if metadata else None,
                 "updated": int(time.time()),
@@ -246,23 +287,34 @@ class Collection:
                 break
             # Calculate hashes first
             items_and_hashes = [(item, self.content_hash(item[1])) for item in batch]
-            # Skip only IDs whose own content is unchanged.
+            # De-duplicate IDs within this batch, keeping the last occurrence
+            deduped: dict[str, tuple] = {}
+            for item, content_hash in items_and_hashes:
+                deduped[item[0]] = (item, content_hash)
+            items_and_hashes = list(deduped.values())
+            # Skip only IDs whose own content is unchanged
             existing_items = {
-                (row["id"], row["content_hash"])
+                row["id"]: row
                 for row in self.db.query(
                     """
-                    select id, content_hash from embeddings
-                    where collection_id = ? and content_hash in ({})
+                    select id, content_hash, stored from embeddings
+                    where collection_id = ? and id in ({})
                     """.format(",".join("?" for _ in items_and_hashes)),
                     [collection_id]
-                    + [item_and_hash[1] for item_and_hash in items_and_hashes],
+                    + [item_and_hash[0][0] for item_and_hash in items_and_hashes],
                 )
             }
-            filtered_batch = [
-                item
-                for item, content_hash in items_and_hashes
-                if (item[0], content_hash) not in existing_items
-            ]
+            backfill_batch = []
+            filtered_batch = []
+            for item, content_hash in items_and_hashes:
+                existing = existing_items.get(item[0])
+                if existing is not None and existing["content_hash"] == content_hash:
+                    # Content is unchanged - reuse the existing vector, but
+                    # backfill the original content if it was never stored
+                    if store and not existing["stored"]:
+                        backfill_batch.append(item)
+                    continue
+                filtered_batch.append(item)
             embeddings = list(
                 self.model().embed_multi((item[1] for item in filtered_batch), key=key)
             )
@@ -272,29 +324,16 @@ class Collection:
                     f"got {len(embeddings)}"
                 )
             with self.db.atomic():
+                for id, value, _metadata in backfill_batch:
+                    self._backfill_content(id, value)
                 cast(Table, self.db["embeddings"]).insert_all(
                     (
                         {
                             "collection_id": collection_id,
                             "id": id,
                             "embedding": llm.encode(embedding),
-                            "content": (
-                                value if (store and isinstance(value, str)) else None
-                            ),
-                            "content_blob": (
-                                value.content_bytes()
-                                if (store and isinstance(value, Attachment))
-                                else (
-                                    value
-                                    if (store and isinstance(value, bytes))
-                                    else None
-                                )
-                            ),
-                            "content_type": (
-                                value.resolve_type()
-                                if isinstance(value, Attachment)
-                                else None
-                            ),
+                            **self._content_fields(value, store),
+                            "stored": 1 if store else 0,
                             "content_hash": self.content_hash(value),
                             "metadata": json.dumps(metadata) if metadata else None,
                             "updated": int(time.time()),

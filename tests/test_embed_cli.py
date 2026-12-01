@@ -150,6 +150,7 @@ def test_embed_store(db_factory, user_path, metadata, metadata_error):
             "content_hash": Collection.content_hash("hello"),
             "metadata": expected_metadata,
             "updated": ANY,
+            "stored": 0,
         }
     ]
     # Should show up in 'llm collections list'
@@ -196,6 +197,7 @@ def test_embed_store_binary(db_factory, user_path):
             "content_hash": b'\xb9_g\xf6\x1e\xbb\x03a\x96"\xd7\x98\xf4_\xc2\xd3',
             "metadata": None,
             "updated": ANY,
+            "stored": 1,
         }
     ]
 
@@ -624,6 +626,7 @@ def test_embed_multi_files_binary_store(db_factory, tmpdir):
         "content_hash": b'\xb9_g\xf6\x1e\xbb\x03a\x96"\xd7\x98\xf4_\xc2\xd3',
         "metadata": None,
         "updated": ANY,
+        "stored": 1,
     }
 
 

@@ -120,6 +120,7 @@ def test_migrations_for_embeddings(db_factory):
         "content_hash": bytes,
         "metadata": str,
         "updated": int,
+        "stored": int,
     }
     assert db["embeddings"].foreign_keys[0].column == "collection_id"
     assert db["embeddings"].foreign_keys[0].other_table == "collections"

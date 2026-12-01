@@ -228,6 +228,7 @@ def test_collection(collection):
             "content_hash": collection.content_hash("hello world"),
             "metadata": None,
             "updated": ANY,
+            "stored": 0,
         },
         {
             "collection_id": 1,
@@ -239,6 +240,7 @@ def test_collection(collection):
             "content_hash": collection.content_hash("goodbye world"),
             "metadata": None,
             "updated": ANY,
+            "stored": 0,
         },
     ]
     assert isinstance(rows[0]["updated"], int) and rows[0]["updated"] > 0
@@ -303,6 +305,33 @@ def test_embed_multi(db_factory, with_metadata, batch_size, expected_batches):
     assert all(row["content_hash"] is not None for row in rows)
     # Check batch count
     assert collection.model().batch_count == expected_batches
+
+
+def test_embed_multi_resume_store_backfills_content(db_factory, embed_demo):
+    db = db_factory(memory=True)
+    collection = llm.Collection("test", db, model_id="embed-demo")
+    # First pass calculates vectors without storing the original content
+    collection.embed_multi([("1", "hello"), ("2", "world")])
+    assert len(embed_demo.embedded_content) == 2
+    assert db["embeddings"].count == 2
+    assert all(
+        row["content"] is None and row["stored"] == 0 for row in db["embeddings"].rows
+    )
+    # Re-running with store=True reuses the vectors and only backfills content
+    collection.embed_multi([("1", "hello"), ("2", "world")], store=True)
+    assert len(embed_demo.embedded_content) == 2
+    assert db["embeddings"].count == 2
+    rows = {row["id"]: row for row in db["embeddings"].rows}
+    assert rows["1"]["content"] == "hello"
+    assert rows["2"]["content"] == "world"
+    assert all(row["stored"] == 1 for row in rows.values())
+    # Duplicate IDs in the same batch are embedded once, keeping the latter
+    collection.embed_multi([("3", "first version"), ("3", "second version")])
+    assert len(embed_demo.embedded_content) == 3
+    assert embed_demo.embedded_content[-1] == "second version"
+    assert db["embeddings"].count == 3
+    row3 = next(db["embeddings"].rows_where("id = ?", ["3"]))
+    assert row3["content_hash"] == llm.Collection.content_hash("second version")
 
 
 @pytest.mark.parametrize("with_metadata", (False, True))

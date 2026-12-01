@@ -103,3 +103,15 @@ def m006_add_content_type(db):
             "content_type",
         )
     )
+
+
+@embeddings_migrations()
+def m007_add_stored(db):
+    db["embeddings"].add_column("stored", int, not_null_default=0)
+    # Rows that already have the original content count as stored
+    db.execute(
+        """
+        update embeddings set stored = 1
+        where content is not null or content_blob is not null
+        """
+    )
