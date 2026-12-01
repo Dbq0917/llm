@@ -1742,6 +1742,26 @@ class TestResponseReply:
             llm.user("q2"),
         ]
 
+    def test_reply_from_conversation_response_is_part_of_third_turn(self, mock_model):
+        mock_model.enqueue(["a1"])
+        mock_model.enqueue(["a2"])
+        mock_model.enqueue(["a3"])
+        conv = mock_model.conversation()
+        r1 = conv.prompt("q1")
+        r1.text()
+        r2 = r1.reply("q2")
+        r2.text()
+        r3 = conv.prompt("q3")
+        r3.text()
+        assert conv.responses == [r1, r2, r3]
+        assert r3.prompt.messages == [
+            llm.user("q1"),
+            llm.assistant("a1"),
+            llm.user("q2"),
+            llm.assistant("a2"),
+            llm.user("q3"),
+        ]
+
     def test_reply_tool_result_attachments_become_user_parts(self, mock_model):
         """Attachments returned by tools must surface as a user-role
         AttachmentPart message - adapters only emit ToolResultPart.output,
@@ -1832,6 +1852,29 @@ class TestResponseReply:
             llm.user("q1"),
             llm.assistant("a1"),
             llm.user("q2"),
+        ]
+
+    @pytest.mark.asyncio
+    async def test_async_reply_from_conversation_response_is_part_of_third_turn(
+        self, async_mock_model
+    ):
+        async_mock_model.enqueue(["a1"])
+        async_mock_model.enqueue(["a2"])
+        async_mock_model.enqueue(["a3"])
+        conv = async_mock_model.conversation()
+        r1 = conv.prompt("q1")
+        await r1.text()
+        r2 = await r1.reply("q2")
+        await r2.text()
+        r3 = conv.prompt("q3")
+        await r3.text()
+        assert conv.responses == [r1, r2, r3]
+        assert r3.prompt.messages == [
+            llm.user("q1"),
+            llm.assistant("a1"),
+            llm.user("q2"),
+            llm.assistant("a2"),
+            llm.user("q3"),
         ]
 
     def test_reply_with_tool_results_appends_tool_message(self, mock_model):

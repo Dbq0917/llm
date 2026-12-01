@@ -1880,6 +1880,8 @@ class Response(_BaseResponse):
         if messages:
             chain.extend(messages)
         follow_up = self.model.prompt(messages=chain, options=options, **kwargs)
+        if self.conversation is not None:
+            follow_up.conversation = self.conversation
         # Keep the originating response's tool lifecycle hooks available
         # if this follow-up also requests local tool calls.
         follow_up.before_call = self.before_call
@@ -2270,6 +2272,8 @@ class AsyncResponse(_BaseResponse):
         if messages:
             chain.extend(messages)
         follow_up = self.model.prompt(messages=chain, options=options, **kwargs)
+        if self.conversation is not None:
+            follow_up.conversation = self.conversation
         # Keep the originating response's tool lifecycle hooks available
         # if this follow-up also requests local tool calls.
         follow_up.before_call = self.before_call
