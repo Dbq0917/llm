@@ -528,7 +528,7 @@ The hash of a message covers its resolved content, but storage is by reference. 
 
 Here fragment `1` is an id in the existing `fragments` table. Reading the part concatenates the fragment content and the literal back together, reproducing the exact text that was hashed. Ask a hundred questions about a novel and the novel is stored once.
 
-Attachments work the same way: the binary content lives in the `attachments` table, keyed by a SHA-256 hash of the bytes, and the part payload stores that id in place of the data.
+Attachments work the same way: the binary content lives in the `attachments` table, keyed by a SHA-256 hash of the bytes, and the part payload stores a reference to that id in place of the data. The media type is pinned to each reference, not only to the shared byte row: the row is deduplicated by content hash, so the same scan registered once as `image/png` and once as `text/plain` is a single copy of the bytes with two references, and each reference reads back the type it was recorded with. References written by older versions carry only the id; they resolve to the type on the `attachments` row, which keeps existing databases and their message hashes compatible.
 
 (logging-message-store-response-json)=
 

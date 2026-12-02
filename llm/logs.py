@@ -19,6 +19,7 @@ again, so the hash always covers the content as the model saw it -
 import datetime
 import hashlib
 import json
+from dataclasses import replace
 from typing import Any
 
 from condense_json import UncondenseError, condense_json, uncondense_json
@@ -237,10 +238,19 @@ class LogStore:
         # bytes. Both are resolved again on the way back out.
         used_fragments = _encode_text_refs(payload, fragment_map)
         if attachments:
+            # Resolve the media type for each reference. This is the same
+            # value message_hash() covered when the message was stored,
+            # so pinning it here lets verify() reproduce the hash on
+            # read-back. The bytes stay in the single content-addressed
+            # row, written once per distinct byte hash.
+            attachment_types = [attachment.resolve_type() for attachment in attachments]
             attachment_ids = [
-                ensure_attachment(self.db, attachment) for attachment in attachments
+                ensure_attachment(self.db, attachment, type_)
+                for attachment, type_ in zip(attachments, attachment_types)
             ]
-            _encode_attachment_refs(payload, attachment_ids, part_type)
+            _encode_attachment_refs(
+                payload, attachment_ids, attachment_types, part_type
+            )
         else:
             attachment_ids = []
 
@@ -348,11 +358,11 @@ class LogStore:
             _decode_text_refs(payload, fragments)
             # Strip the attachment references before rebuilding, then
             # hang the resolved objects back on.
-            ids = _attachment_ids(payload)
+            refs = _attachment_refs(payload)
             payload.pop("attachment", None)
             payload.pop("attachments", None)
             part = Part.from_dict(payload)
-            _resolve_attachments(part, ids, attachments)
+            _resolve_attachments(part, refs, attachments)
             out.setdefault(row["message_hash"], []).append(part)
         return out
 
@@ -725,13 +735,23 @@ class LogStore:
         ]
 
 
-def ensure_attachment(db, attachment) -> str:
-    "Store an attachment, returning its content-addressed id."
+def ensure_attachment(db, attachment, type_: str | None = None) -> str:
+    """Store an attachment's bytes once, returning its content id.
+
+    The ``type`` column on this row is the media type recorded for the
+    byte content and serves as the fallback for references written by
+    older versions that carried no per-reference type. New references
+    pin their own type (see ``_encode_attachment_refs``), so registering
+    the same bytes under a second media type no longer rewrites the type
+    seen by the first reference.
+    """
     attachment_id = attachment.id()
+    if type_ is None:
+        type_ = attachment.resolve_type()
     db["attachments"].insert(
         {
             "id": attachment_id,
-            "type": attachment.resolve_type(),
+            "type": type_,
             "path": attachment.path,
             "url": attachment.url,
             "content": attachment.content,
@@ -822,36 +842,69 @@ def _fragment_ids(payload: dict) -> list[int]:
 
 
 def _encode_attachment_refs(
-    payload: dict, attachment_ids: list[str], part_type: str
+    payload: dict,
+    attachment_ids: list[str],
+    attachment_types: list[str | None],
+    part_type: str,
 ) -> None:
-    "Replace inline attachment dicts with their content-addressed ids."
+    """Replace inline attachment dicts with content-addressed references.
+
+    Each reference carries the media type the attachment was registered
+    with. The ``attachments`` row is keyed by a hash of the bytes and is
+    shared by every reference to those bytes, so without the type on the
+    reference a second use of identical bytes under a different MIME
+    would overwrite the type the first use is read back with.
+    """
+    refs = [
+        {"id": attachment_id, "type": attachment_type}
+        for attachment_id, attachment_type in zip(attachment_ids, attachment_types)
+    ]
     if part_type == "attachment":
-        payload["attachment"] = {"id": attachment_ids[0]}
+        payload["attachment"] = refs[0]
     elif part_type == "tool_result":
-        payload["attachments"] = [{"id": id} for id in attachment_ids]
+        payload["attachments"] = refs
 
 
-def _resolve_attachments(part, ids: list[str], attachments: dict[str, Any]) -> None:
+def _resolve_attachments(part, refs: list[dict], attachments: dict[str, Any]) -> None:
     """Hang the resolved Attachment objects back on a part.
 
     Done after ``Part.from_dict`` rather than by putting them back into
     the payload, so the bytes are never round-tripped through base64 and
     the objects keep the content-addressed id they were stored under.
+
+    The media type comes from the reference when the writer pinned it
+    there. References left by older versions contain only ``id``; they
+    resolve to the shared ``attachments`` row's type, which is exactly
+    the value the old read path used. A fresh ``Attachment`` is built
+    per reference so two refs to one byte row under different types
+    cannot mutate a shared object.
     """
-    if not ids:
+    if not refs:
         return
+
+    def build(ref: dict) -> Attachment:
+        stored = attachments[ref["id"]]
+        if "type" not in ref:
+            return stored
+        return replace(stored, type=ref["type"])
+
     if isinstance(part, AttachmentPart):
-        part.attachment = attachments[ids[0]]
+        part.attachment = build(refs[0])
     elif isinstance(part, ToolResultPart):
-        part.attachments = [attachments[id] for id in ids]
+        part.attachments = [build(ref) for ref in refs]
+
+
+def _attachment_refs(payload: dict) -> list[dict]:
+    """Return the attachment references a payload carries, in order."""
+    if payload["type"] == "attachment" and "attachment" in payload:
+        return [payload["attachment"]]
+    if payload["type"] == "tool_result":
+        return list(payload.get("attachments") or [])
+    return []
 
 
 def _attachment_ids(payload: dict) -> list[str]:
-    if payload["type"] == "attachment" and "attachment" in payload:
-        return [payload["attachment"]["id"]]
-    if payload["type"] == "tool_result":
-        return [ref["id"] for ref in payload.get("attachments") or []]
-    return []
+    return [ref["id"] for ref in _attachment_refs(payload)]
 
 
 def _dump(value: dict | None) -> str | None:

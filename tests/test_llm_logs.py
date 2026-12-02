@@ -1,4 +1,5 @@
 import datetime
+import hashlib
 import json
 import pathlib
 import re
@@ -1696,3 +1697,52 @@ def test_schemas_list_boolean_property(schema_log_path, db_factory, allowed):
         json.loads(db["schemas"].get(SINGLE_ID)["content"])["properties"]["value"]
         is allowed
     )
+
+
+def test_same_bytes_registered_as_image_and_text_keep_each_type(logs_db):
+    """One byte copy, two typed references.
+
+    An OCR pipeline can feed the same scanned page to the chat path as
+    ``image/png`` and to receipt recognition as ``text/plain``, each
+    registering it once. The ``attachments`` row is content-addressed by
+    bytes and stored once, but its single MIME column used to be
+    overwritten by the later registration, so replaying the earlier
+    round sent the scan as text and the model rejected it as an
+    unsupported content type. The media type now lives on each
+    reference; the bytes stay deduplicated and the self-check stays
+    clean.
+    """
+    from llm.logs import LogStore
+    from llm.models import Attachment
+    from llm.parts import AttachmentPart, Message
+
+    scan_bytes = b"\x89PNG\r\n\x1a\n" + b"scan-page-bytes" * 4096
+    image_attachment = Attachment(type="image/png", content=scan_bytes)
+    text_attachment = Attachment(type="text/plain", content=scan_bytes)
+
+    store = LogStore(logs_db)
+    image_tip = store.ensure_chain(
+        [Message(role="user", parts=[AttachmentPart(attachment=image_attachment)])]
+    )
+    text_tip = store.ensure_chain(
+        [Message(role="user", parts=[AttachmentPart(attachment=text_attachment)])]
+    )
+
+    # The bytes are still stored exactly once, keyed by their hash.
+    assert logs_db["attachments"].count == 1
+    stored_attachment = next(iter(logs_db["attachments"].rows))
+    assert stored_attachment["id"] == hashlib.sha256(scan_bytes).hexdigest()
+    assert stored_attachment["content"] == scan_bytes
+
+    # Each reference reads back the type it was registered with; the
+    # image reference is not rewritten by the later text registration.
+    image_loaded = store.load_chain(image_tip)[0].parts[0].attachment
+    text_loaded = store.load_chain(text_tip)[0].parts[0].attachment
+    assert image_loaded.type == "image/png"
+    assert text_loaded.type == "text/plain"
+    assert image_loaded.content_bytes() == scan_bytes
+    assert text_loaded.content_bytes() == scan_bytes
+
+    # Re-deriving every message hash from the resolved references finds
+    # no mismatch.
+    assert store.verify() == []
